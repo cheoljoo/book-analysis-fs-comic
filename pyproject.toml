@@ -1,0 +1,6 @@
+[project]
+name = "book-analysis-fs-comic"
+version = "0.1.0"
+description = "책 '만화 재무제표 모르면 주식투자 절대로 하지마라'의 점검 기준을 상장사에 적용하는 리포트"
+requires-python = ">=3.11"
+dependencies = ["yfinance"]
