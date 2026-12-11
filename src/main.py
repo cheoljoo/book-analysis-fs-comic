@@ -24,7 +24,9 @@ def main(codes):
     out.mkdir(exist_ok=True)
     path = out / f"report-{'-'.join(codes)}-{today.isoformat()}.html"
     path.write_text(report.render(results, today.isoformat()), encoding="utf-8")
+    path.with_suffix(".md").write_text(report.markdown(results, today.isoformat()), encoding="utf-8")
     print(path)
+    print(path.with_suffix(".md"))
 
 
 if __name__ == "__main__":

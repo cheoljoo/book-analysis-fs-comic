@@ -110,6 +110,32 @@ def card(i, code):
     return "".join(parts) + "</div>"
 
 
+def markdown(results, today):
+    """Short result summary for a wiki: the comparison table and the flagged items. The HTML has the rest."""
+    cell = lambda t: str(t).replace("|", "/")  # noqa: E731
+    names = [d["company"]["stock_name"] for d, _ in results]
+    out = [f"# 분석 결과: {', '.join(names)} ({today})", "",
+           "책의 점검 기준을 market-data-hub 데이터에 적용한 결과다. 투자 권유가 아니며 '주의·위반'은 점검 항목에 걸렸다는 뜻이다.", "",
+           "## 판정 요약", "", "| 회사 | 종가 | " + " | ".join(ICONS) + " |", "|---|---:|" + "---:|" * len(ICONS)]
+    for (d, items), name in zip(results, names):
+        out.append(f"| {name} ({d['code']}) | {d['price'][-1]['close']:,.0f}원 | " + " | ".join(str(sum(1 for i in items if i["verdict"] == v)) for v in ICONS) + " |")
+    out += ["", "## 항목별 판정", "", "| 항목 | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
+    for row, first in enumerate(results[0][1]):
+        out.append(f"| {first['id']} {cell(first['title'])} | " + " | ".join(items[row]["verdict"] for _, items in results) + " |")
+    for (d, items), name in zip(results, names):
+        out += ["", f"## {name}", "", "### 걸린 항목", ""]
+        out += [f"- **{i['id']} {i['title']}** ({i['verdict']}): {i['result']}" for i in items if i["verdict"] in ("위반", "주의")] or ["- 없음"]
+        out += ["", "### 가치평가", ""]
+        out += [f"- {i['id']} {i['title']}: {i['result']}" for i in items if i["id"] in ("C30", "C31", "C35", "C36", "C38")]
+        table_ = next((i["table"] for i in items if i["id"] == "C37" and i["table"] and i["table"]["rows"]), None)
+        if table_:
+            out += ["", "S-RIM 적정주가", "", "| " + " | ".join(table_["head"]) + " |", "|---|" + "---:|" * (len(table_["head"]) - 1)]
+            out += ["| " + " | ".join(cell(v) for v in row) + " |" for row in table_["rows"]]
+        if d["stale"]:
+            out += ["", f"새로 받지 못해 이전 자료를 쓴 항목: {', '.join(d['stale'])}"]
+    return "\n".join(out) + "\n"
+
+
 def render(results, today):
     """results: [(data, items)]."""
     names = [d["company"]["stock_name"] for d, _ in results]
