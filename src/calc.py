@@ -33,6 +33,13 @@ def srim(equity, roe, k, omega=None):
     return equity + excess * omega / (1 + k - omega)
 
 
+def implied_roe(pbr, k, omega=None):
+    """지금 PBR 이 정당화되는 ROE (srim 을 거꾸로 푼 값). omega=None 이면 지속."""
+    if omega is None:
+        return pbr * k
+    return k + (pbr - 1) * (1 + k - omega) / omega
+
+
 def pegr(per, growth_pct):
     """PEGR = PER / 이익성장률(%). 성장률이 0 이하면 계산하지 않는다 (p.168-169)."""
     return per / growth_pct if growth_pct > 0 else None

@@ -2,6 +2,8 @@
 
 from html import escape
 
+from checks import book_actions, stages
+
 ICONS = {"충족": "✔", "주의": "▲", "위반": "✖", "판단 불가": "?", "해당 없음": "–", "정보": "ℹ"}
 CLASSES = {"충족": "ok", "주의": "warn", "위반": "bad", "판단 불가": "unk", "해당 없음": "na", "정보": "info"}
 
@@ -20,6 +22,11 @@ svg{width:100%;height:auto;font-size:11px}svg text{fill:var(--sub)}svg .val{fill
 .legend span{margin-right:14px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
 a{color:var(--s1)}
 """
+
+
+LEGEND = ("표시: [책] 책이 말하는 내용(풀어 씀) · (구현) 책에 수치가 없어 프로그램이 정한 값 · (현행) 책 이후 제도 · "
+          "[AI 의견] 데이터와 책의 기준을 보고 AI 가 판단한 것. 단계 표는 책의 원칙을 AI 가 순서로 묶은 것이다.")
+ACTION_GROUPS = (("not_holding", "갖고 있지 않다면"), ("holding", "갖고 있다면"), ("recheck", "언제 다시 볼 것인가"))
 
 
 def badge(verdict):
@@ -101,6 +108,7 @@ def table(t):
 def card(i, code):
     parts = [f'<div class="card" id="{code}-{i["id"]}"><h4>{i["id"]} · {escape(i["title"])} {badge(i["verdict"])}</h4>',
              f'<div><b>책의 내용</b> <span class="sub">({escape(i["page"])})</span><br>{escape(i["book"])}</div>',
+             f'<div><b>판단 기준</b> <span class="sub">{"(현행)" if i["id"] == "C11" else "[책]"}</span> {escape(i["rule"])}</div>',
              f'<div class="sub"><b>해 본 것</b> [{i["status"]}] {escape(i["data"])}{" · " + escape(i["formula"]) if i["formula"] else ""}</div>',
              f'<div><b>결과</b> {escape(i["result"])}</div>']
     if i["table"] and i["table"]["rows"]:
@@ -110,7 +118,30 @@ def card(i, code):
     return "".join(parts) + "</div>"
 
 
-def markdown(results, today):
+def final_html(d, items, judgment):
+    """판단 기준(책의 흐름)과 최종 AI 판단."""
+    out = [f"<h3>판단 기준과 단계별 결과</h3><p class='sub'>{LEGEND}</p><div class='scroll'><table><tr><th>단계</th><th>판단 기준</th><th>결과</th><th>걸린 항목</th></tr>"]
+    out += [f"<tr><td>{s['name']}</td><td style='text-align:left'>{escape(s['rule'])}</td><td>{badge(s['verdict'])}</td><td>"
+            + " ".join(f"<a href='#{d['code']}-{i}'>{i}</a>" for i in s["ids"]) + "</td></tr>" for s in stages(items)]
+    out.append("</table></div><div class='card'><h4>[책] 어떤 때에 무엇을 하는가</h4><div class='scroll'><table>"
+               "<tr><th>이런 때</th><th>할 일</th><th>쪽</th><th>이 회사</th></tr>")
+    out += ["<tr>" + "".join(f"<td style='text-align:left'>{escape(v)}</td>" for v in row) + "</tr>" for row in book_actions(items)]
+    out.append(f"</table></div></div><div class='card' id='{d['code']}-ai'><h4>[AI 의견] 최종 판단과 다음에 할 일</h4>")
+    if not judgment:
+        return "".join(out) + "<p class='warn'>▲ 아직 작성하지 않았다.</p></div>"
+    if judgment.get("outdated"):
+        out.append(f"<p class='warn'>▲ {escape(judgment['outdated'])}</p>")
+    out.append(f"<p><b>{escape(judgment['final'])}</b></p><p class='sub'>작성 {escape(judgment['author'])}, {judgment['date']}. "
+               "책의 기준과 위 데이터에 근거한 AI 의 의견이며 투자 권유가 아니다.</p>")
+    for key, title in (("reasons", "근거"), ("counter", "반대 근거·불확실한 점"), ("check_next", "직접 확인할 것"), ("change_if", "판단이 바뀌는 조건")):
+        out.append(f"<b>{title}</b><ul>" + "".join(f"<li>{escape(t)}</li>" for t in judgment.get(key, [])) + "</ul>")
+    out.append("<h4>[AI 의견] 다음에 할 일</h4>")
+    for key, title in ACTION_GROUPS:
+        out.append(f"<b>{title}</b><ul>" + "".join(f"<li>{escape(t)}</li>" for t in judgment.get("actions", {}).get(key, [])) + "</ul>")
+    return "".join(out) + "</div>"
+
+
+def markdown(results, today, judgments):
     """Short result summary for a wiki: the comparison table and the flagged items. The HTML has the rest."""
     cell = lambda t: str(t).replace("|", "/")  # noqa: E731
     names = [d["company"]["stock_name"] for d, _ in results]
@@ -119,24 +150,43 @@ def markdown(results, today):
            "## 판정 요약", "", "| 회사 | 종가 | " + " | ".join(ICONS) + " |", "|---|---:|" + "---:|" * len(ICONS)]
     for (d, items), name in zip(results, names):
         out.append(f"| {name} ({d['code']}) | {d['price'][-1]['close']:,.0f}원 | " + " | ".join(str(sum(1 for i in items if i["verdict"] == v)) for v in ICONS) + " |")
+    out += ["", "## [AI 의견] 최종 판단", "", "| 회사 | 판단 |", "|---|---|"]
+    out += [f"| {name} | {cell((judgments.get(d['code']) or {}).get('final', '미작성'))} |" for (d, _), name in zip(results, names)]
     out += ["", "## 항목별 판정", "", "| 항목 | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
     for row, first in enumerate(results[0][1]):
         out.append(f"| {first['id']} {cell(first['title'])} | " + " | ".join(items[row]["verdict"] for _, items in results) + " |")
     for (d, items), name in zip(results, names):
         out += ["", f"## {name}", "", "### 걸린 항목", ""]
-        out += [f"- **{i['id']} {i['title']}** ({i['verdict']}): {i['result']}" for i in items if i["verdict"] in ("위반", "주의")] or ["- 없음"]
+        out += [f"- **{i['id']} {i['title']}** ({i['verdict']}): {i['result']}  \n  판단 기준: {i['rule']}" for i in items if i["verdict"] in ("위반", "주의")] or ["- 없음"]
         out += ["", "### 가치평가", ""]
         out += [f"- {i['id']} {i['title']}: {i['result']}" for i in items if i["id"] in ("C30", "C31", "C35", "C36", "C38")]
         table_ = next((i["table"] for i in items if i["id"] == "C37" and i["table"] and i["table"]["rows"]), None)
         if table_:
             out += ["", "S-RIM 적정주가", "", "| " + " | ".join(table_["head"]) + " |", "|---|" + "---:|" * (len(table_["head"]) - 1)]
             out += ["| " + " | ".join(cell(v) for v in row) + " |" for row in table_["rows"]]
+        out += ["", "### 판단 기준과 단계별 결과", "", LEGEND, "", "| 단계 | 판단 기준 | 결과 | 걸린 항목 |", "|---|---|---|---|"]
+        out += [f"| {s['name']} | {s['rule']} | {s['verdict']} | {', '.join(s['ids']) or '-'} |" for s in stages(items)]
+        judgment = judgments.get(d["code"])
+        out += ["", "### [책] 어떤 때에 무엇을 하는가", "", "| 이런 때 | 할 일 | 쪽 | 이 회사 |", "|---|---|---|---|"]
+        out += ["| " + " | ".join(cell(v) for v in row) + " |" for row in book_actions(items)]
+        out += ["", "### [AI 의견] 최종 판단", ""]
+        if not judgment:
+            out.append("아직 작성하지 않았다.")
+        else:
+            if judgment.get("outdated"):
+                out += [f"**주의: {judgment['outdated']}**", ""]
+            out += [f"**{judgment['final']}**", "", f"작성 {judgment['author']}, {judgment['date']}. AI 의 의견이며 투자 권유가 아니다."]
+            for key, title in (("reasons", "근거"), ("counter", "반대 근거·불확실한 점"), ("check_next", "직접 확인할 것"), ("change_if", "판단이 바뀌는 조건")):
+                out += ["", f"**{title}**", ""] + [f"- {t}" for t in judgment.get(key, [])]
+            out += ["", "### [AI 의견] 다음에 할 일"]
+            for key, title in ACTION_GROUPS:
+                out += ["", f"**{title}**", ""] + [f"- {t}" for t in judgment.get("actions", {}).get(key, [])]
         if d["stale"]:
             out += ["", f"새로 받지 못해 이전 자료를 쓴 항목: {', '.join(d['stale'])}"]
     return "\n".join(out) + "\n"
 
 
-def render(results, today):
+def render(results, today, judgments):
     """results: [(data, items)]."""
     names = [d["company"]["stock_name"] for d, _ in results]
     out = ['<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -151,7 +201,9 @@ def render(results, today):
         first = results[0][1][row]
         out.append(f"<tr><td>{first['id']} {escape(first['title'])}</td>" + "".join(
             f"<td><a href='#{d['code']}-{items[row]['id']}' style='text-decoration:none'>{badge(items[row]['verdict'])}</a></td>" for d, items in results) + "</tr>")
-    out.append("</table></div>")
+    out.append("</table></div><h3>[AI 의견] 최종 판단</h3><ul>" + "".join(
+        f"<li><a href='#{d['code']}-ai'>{escape(n)}</a>: {escape((judgments.get(d['code']) or {}).get('final', '미작성'))}</li>"
+        for (d, _), n in zip(results, names)) + "</ul>")
     for (d, items), name in zip(results, names):
         counts = {v: sum(1 for i in items if i["verdict"] == v) for v in ICONS}
         flagged = [i for i in items if i["verdict"] in ("위반", "주의")]
@@ -170,6 +222,7 @@ def render(results, today):
                 group = i["group"]
                 out.append(f"<h3>{escape(group)}</h3>")
             out.append(card(i, d["code"]))
+        out.append(final_html(d, items, judgments.get(d["code"])))
         out.append("<h3>최근 주요 공시</h3><div class='scroll'><table><tr><th>일자</th><th>공시</th></tr>" + "".join(
             f"<tr><td>{f['date']}</td><td style='text-align:left'><a href='{escape(f['url'])}'>{escape(f['title'])}</a></td></tr>" for f in d["filings"][:15])
             + "</table></div>")

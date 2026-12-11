@@ -50,6 +50,11 @@ class OtherRules(unittest.TestCase):
         self.assertEqual(calc.loss_ratio(-60, 100), 0.6)
         self.assertEqual(calc.loss_ratio(5, 100), 0)
 
+    def test_implied_roe_inverts_srim(self):
+        for omega in (None, 0.9, 0.8):
+            pbr = calc.srim(100, 0.2, 0.1, omega) / 100
+            self.assertAlmostEqual(calc.implied_roe(pbr, 0.1, omega), 0.2)
+
     def test_pegr_needs_growth(self):
         self.assertEqual(calc.pegr(20, 20), 1)
         self.assertIsNone(calc.pegr(20, -5))

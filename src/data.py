@@ -57,6 +57,7 @@ def collect(hub, code, today=None):
         "eps": eps[-1] if eps else {},
         "k": kis[-1] if kis else {},
         "audit": filings.audit_opinions(hub, code, years),
+        "rights": filings.rights_issues(hub, code, SINCE, today),
         "capital": sorted(capital.values(), key=lambda c: c["date"]),
         "filings": listed["rows"],
         "filings_truncated": listed["truncated"],

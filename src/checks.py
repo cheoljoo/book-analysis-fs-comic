@@ -86,11 +86,15 @@ def warning_signs(c):
     raises = [x for x in d["capital"] if "유상증자" in x["how"]]
     notices = [f for f in d["filings"] if "유상증자" in f["title"] and "종속회사" not in f["title"]]
     decisions = [f for f in notices if "유상증자결정" in f["title"] and "기재정정" not in f["title"]]
+    purposes = {"facility": "시설", "business_transfer": "영업양수", "operation": "운영", "debt_repayment": "채무상환", "acquire_other": "타법인 취득", "other": "기타"}
+    detail = "; ".join(
+        f"{x['date']} {x['method']} " + (f"신주 {x['new_shares'] / x['shares_before'] * 100:.1f}% " if x["new_shares"] and x["shares_before"] else "")
+        + ", ".join(f"{purposes[n]}자금 {eok(v)}" for n, v in x["purposes"].items()) for x in d["rights"])
     out.append(item(
         "C02", "경계 신호", "반복되는 유상증자", "유상증자는 대개 악재. 반복되면 경계. 회사 설명과 기사를 믿지 말고 목적을 재무제표로 확인",
         "p.14-22 (하권)", PART, "사업보고서 증자 현황(2022~), 2024년 이후 주요 공시 제목", "유상증자 건수 (구현 기준: 1건 이상 주의). 자금 목적은 공시 원문 확인",
         WARN if raises or notices else OK,
-        f"본사 유상증자: 사업보고서 증자 현황 {len(raises)}건, 2024년 이후 결정 공시 {len(decisions)}건 (정정·결과 포함 공시 {len(notices)}건). 종속회사 공시는 제외",
+        f"본사 유상증자: 사업보고서 증자 현황 {len(raises)}건, 2024년 이후 결정 공시 {len(decisions)}건 (정정·결과 포함 공시 {len(notices)}건). 종속회사 공시는 제외" + (f". 목적: {detail}" if detail else ""),
         {"head": ["일자", "방식", "주식", "수량", "발행가"],
          "rows": [[x["date"], x["how"], x["kind"], f"{x['quantity']:,.0f}" if x["quantity"] else "-", won(x["price"])] for x in raises]
          + [[f["date"], f["title"], "", "", ""] for f in notices[:8]]} if raises or notices else None))
@@ -116,7 +120,8 @@ def stability(c):
 
     out.append(item(
         "C05", "재무 구조", "손익의 네 단계", "매출총이익 → 영업이익(지속성) → 법인세비용차감전순이익 → 당기순이익 순으로 읽는다",
-        "p.64-67", AUTO, "연결 연간 손익계산서", "4개년 추세", INFO,
+        "p.64-67", AUTO, "연결 연간 손익계산서", "4개년 추세",
+        OK if c.series("op_income")[-1] > max(0, c.series("op_income")[-2]) else WARN,
         f"매출 {eok(c.series('revenue')[0])} → {eok(c.series('revenue')[-1])}, 영업이익 {eok(c.series('op_income')[0])} → {eok(c.series('op_income')[-1])}",
         c.table([[n] + [eok(v) for v in c.series(m)] for n, m in
                  (("매출액", "revenue"), ("매출원가", "cost_of_sales"), ("영업이익", "op_income"), ("법인세차감전순이익", "pretax_income"), ("당기순이익", "net_income"))]),
@@ -212,17 +217,25 @@ def intent(c):
     shares_of_owner = [None if not c.get(y, "equity") or c.get(y, "equity_owner") is None else c.get(y, "equity_owner") / c.get(y, "equity") for y in c.years]
     out.append(item(
         "C15", "숫자 속 의도", "지배주주 몫으로 보기", "연결은 지분율과 무관하게 자회사를 100% 합산한다. 이익과 순자산은 지배주주순이익·지배주주지분으로 본다",
-        "p.140-151", AUTO, "연결 당기순이익·지배주주순이익, 자본총계·지배주주지분", "지배주주 몫 / 전체", INFO,
+        "p.140-151", AUTO, "연결 당기순이익·지배주주순이익, 자본총계·지배주주지분", "지배주주 몫 / 전체",
+        OK if shares_of_owner[-1] and shares_of_owner[-1] >= 0.8 else WARN,
         f"최근 지배주주지분 비중 {pct(shares_of_owner[-1])}",
         c.table([["당기순이익"] + [eok(v) for v in c.series("net_income")], ["지배주주순이익"] + [eok(v) for v in c.series("net_income_owner")],
                  ["지배주주지분 비중"] + [pct(v) for v in shares_of_owner]])))
 
     out.append(item("C16", "숫자 속 의도", "연결범위 변동", "매출 증가가 연결범위 변동 때문인지 확인", "p.140-151", MANUAL,
                     verdict=UNKNOWN, result="사업보고서 주석 '연결대상 종속기업의 변동'에서 확인 필요"))
-    ratio = [None if not c.get(y, "op_income") or c.get(y, "ocf") is None else (c.get(y, "ocf"), c.get(y, "op_income")) for y in c.years]
-    out.append(item("C17", "숫자 속 의도", "영업이익에 섞인 일회성 이익", "자산·특허·지분 처분이익을 영업이익에 넣던 수법(2012년부터 불가). 주석의 기타영업수익과 거래 상대방 확인",
-                    "p.152-173", MANUAL, "참고: 영업이익과 영업현금흐름", "주석 확인", UNKNOWN, "IFRS 개정 이후 방식은 막혔으나 의도는 남으므로 주석 확인 필요",
-                    c.table([["영업이익"] + [eok(r[1]) if r else "-" for r in ratio], ["영업현금흐름"] + [eok(r[0]) if r else "-" for r in ratio]])))
+    op_ttm, pre_ttm = c.ttm("op_income"), c.ttm("pretax_income")
+    outside = None if op_ttm is None or pre_ttm is None else pre_ttm - op_ttm
+    large = outside is not None and abs(outside) > 0.15 * abs(op_ttm)
+    quarters = sorted(d["q"])[-4:]
+    out.append(item(
+        "C17", "숫자 속 의도", "이익에 섞인 일회성 손익", "영업이익은 지속성이 있어 중요하다. 처분이익 등 일회성 이익을 섞으려는 의도를 살핀다",
+        "p.64-67, 152-173", PART, "최근 4개 분기 영업이익, 법인세차감전순이익", "영업 밖 손익 = 세전이익 − 영업이익 (구현 기준: 영업이익의 15% 초과면 주의)",
+        UNKNOWN if outside is None else WARN if large else OK,
+        f"최근 4개 분기 영업이익 {eok(op_ttm)}, 영업 밖 손익 {eok(outside)}. 내역과 처분이익 여부는 주석 확인",
+        {"head": ["분기"] + quarters, "rows": [["영업이익"] + [eok(d["q"][k].get("op_income")) for k in quarters],
+                                              ["영업 밖 손익"] + [eok(d["q"][k].get("pretax_income", 0) - d["q"][k].get("op_income", 0)) for k in quarters]]}))
     out.append(item("C18", "숫자 속 의도", "특수관계자 거래", "특수관계자 매출 급증은 이익 만들기의 단서(보타바이오)", "p.191-193", MANUAL,
                     verdict=UNKNOWN, result="감사보고서 주석 '특수관계자 거래'에서 확인 필요"))
 
@@ -245,11 +258,18 @@ def intent(c):
     rev_g = c.get(y1, "revenue") / c.get(y0, "revenue") - 1
     rec_g = c.get(y1, "receivables") / c.get(y0, "receivables") - 1
     latest_rec = c.balance.get("receivables")
+    before = f"{year_of(c.latest_q) - 1}{c.latest_q[4:]}"
+    q_now, q_old = c.balance, d["q"].get(before, {})
+    q_gap = None
+    if all(q.get(m) for q in (q_now, q_old) for m in ("revenue", "receivables")):
+        q_gap = (q_now["receivables"] / q_old["receivables"]) - (q_now["revenue"] / q_old["revenue"])
+    quarter_note = "" if q_gap is None else (
+        f" 최근 분기(전년 동기 대비) 매출 {pct(q_now['revenue'] / q_old['revenue'] - 1)}, 매출채권 {pct(q_now['receivables'] / q_old['receivables'] - 1)} 증가")
     out.append(item(
         "C20", "숫자 속 의도", "밀어내기: 매출보다 빠른 매출채권 증가", "할인·결제기한 연장으로 밀어내면 매출보다 매출채권이 많이 는다(경원산업)",
         "p.220-227", AUTO, "연결 매출액, 매출채권", "매출채권 증가율 - 매출 증가율 (구현 기준: 20%p 초과면 주의)",
-        WARN if rec_g - rev_g > 0.2 else OK,
-        f"{y1}년 매출 {pct(rev_g)} 증가, 매출채권 {pct(rec_g)} 증가. {c.latest_q} 매출채권 {eok(latest_rec)}",
+        WARN if rec_g - rev_g > 0.2 or (q_gap or 0) > 0.2 else OK,
+        f"{y1}년 매출 {pct(rev_g)} 증가, 매출채권 {pct(rec_g)} 증가. {c.latest_q} 매출채권 {eok(latest_rec)}." + quarter_note,
         c.table([["매출채권"] + [eok(v) for v in c.series("receivables")],
                  ["매출채권/매출"] + [pct(c.get(y, "receivables") / c.get(y, "revenue")) for y in c.years]])))
 
@@ -337,6 +357,22 @@ def valuation(c):
         out.append(item(ident, "가치평가 지표", name, book + ". 상대가치법은 비교 대상에 따라 결론이 바뀐다", page, AUTO, basis + ", " + data, formula,
                         INFO, times(value) if value else "계산 불가(분모가 0 이하)"))
 
+    k = d["k"]["5Y"] / 100 if d["k"].get("5Y") else calc.K_BOOK
+    past = [c.get(y, "net_income_owner") / ((c.get(y, "equity_owner") + c.get(y - 1, "equity_owner")) / 2) for y in c.years[-3:]
+            if c.get(y, "net_income_owner") is not None and c.get(y, "equity_owner") and c.get(y - 1, "equity_owner")]
+    by_id = {i["id"]: i for i in out}
+    if past:
+        fair = calc.roe_by_trend(past)[0] / k if len(past) == 3 else past[-1] / k
+        by_id["C31"]["verdict"] = OK if pbr <= fair else WARN
+        by_id["C31"]["result"] = (f"PBR {pbr:.1f}배, 과거 실적 ROE 가 정당화하는 PBR(ROE/k) {fair:.1f}배" if fair > 0 else
+                                  f"PBR {pbr:.1f}배. 과거 ROE 가 0 이하라 어떤 PBR 도 정당화되지 않는다")
+    if per and pcr:
+        by_id["C32"]["verdict"] = OK if pcr <= per else WARN
+        by_id["C32"]["result"] = f"PCR {pcr:.1f}배, PER {per:.1f}배 (PCR 이 PER 보다 낮으면 이익이 현금으로 들어온다)"
+    elif pcr:
+        by_id["C32"]["verdict"], by_id["C32"]["result"] = WARN, f"PCR {pcr:.1f}배, 순손실이라 PER 과 비교할 수 없다. 이익과 현금흐름이 다른 이유 확인"
+    if per:
+        by_id["C33"]["verdict"], by_id["C33"]["result"] = NA, f"PSR {psr:.1f}배. 이익이 있는 회사라 참고만 한다"
     eps0, eps1 = d["eps"].get("current_year_eps"), d["eps"].get("forward_eps")
     growth = (eps1 / eps0 - 1) * 100 if eps0 and eps1 and eps0 > 0 else None
     forward_per = c.price / eps0 if eps0 and eps0 > 0 else None
@@ -360,14 +396,13 @@ def valuation(c):
         "C35", "S-RIM", "ROE 추정", "컨센서스 우선. 없으면 추세면 마지막 값, 아니면 3:2:1 가중평균. 예측할 수 없으면 모르는 기업이니 사지 않는다",
         "p.256-260", PART, "지배주주순이익/평균 지배주주지분(3개년), EPS 컨센서스",
         f"컨센서스 환산 ROE = EPS × 주식 수 / 평균(전년 말, {c.latest_q}) 지분 (환산 방식은 구현 기준)",
-        UNKNOWN if roe is None else INFO,
+        UNKNOWN if roe is None else WARN if trend and (consensus is None or trend[0] <= 0 or not 0.5 <= consensus / trend[0] <= 2) else OK,
         f"컨센서스 환산 {pct(consensus)}, 과거 규칙 {pct(trend[0]) if trend else '-'} ({trend[1] if trend else '-'}). 적용: {how}",
         {"head": ["구분"] + [str(y) for y in years], "rows": [["실적 ROE"] + [pct(v) for v in owner_roe]]},
         {"kind": "bar", "title": "ROE(%)와 요구수익률", "unit": "%", "labels": [str(y) for y in years] + (["올해(컨센서스)"] if consensus else []),
          "series": [("ROE", [None if v is None else v * 100 for v in owner_roe] + ([consensus * 100] if consensus else []))],
          "ref": ((d["k"].get("5Y") or calc.K_BOOK * 100), f"요구수익률 k {d['k'].get('5Y') or calc.K_BOOK * 100:.2f}%")}))
 
-    k = d["k"]["5Y"] / 100 if d["k"].get("5Y") else calc.K_BOOK
     out.append(item(
         "C36", "S-RIM", "요구수익률 k", "CAPM 대신 BBB- 5년 회사채 금리(책 시점 8.05%). 위험한 종목은 할인율을 올리지 말고 제외",
         "p.261-279", AUTO, f"한국신용평가 BBB- 5년 ({d['k'].get('date', '-')})", "k = BBB- 5년 금리", INFO,
@@ -409,9 +444,15 @@ def valuation(c):
         chart = {"kind": "line", "title": "5년 주가와 S-RIM 가격대(현재 시점 계산값)", "unit": "원",
                  "points": [(p["date"], p["close"]) for p in d["price"]][::5] + [(c.price_day, c.price)],
                  "refs": [(buy, "매수(0.8)"), (fair, "적정(0.9)"), (sell, "매도(지속)")]}
+    now_pbr = c.price * c.shares / equity
+    result += (f". 지금 주가(PBR {now_pbr:.1f}배)가 정당화되려면 ROE 가 {pct(calc.implied_roe(now_pbr, k, 0.8))}(ω=0.8) / "
+               f"{pct(calc.implied_roe(now_pbr, k))}(지속) 이어야 한다")
+    levels = {name: line for (name, rate), line in prices.items() if rate == "현행 k"}
+    below_k = bool(main) and (consensus if consensus is not None else trend[0]) < k
     out.append(item(
         "C38", "S-RIM", "지금 가격은 어느 구간인가", "예측하지 말고 대응한다. 매수가격보다 싸면 매수, 적정가격에서 1/3, 매도가격에서 1/3 더 매도",
         "p.283-295", AUTO, f"{c.price_day} 종가, C37 의 가격", "주가와 가격대 비교", verdict, result, None, chart))
+    out[-1].update(levels=levels, below_k=below_k)
 
     closes = [p["close"] for p in d["price"]]
     years_held = (len(closes) - 1) / 245
@@ -421,7 +462,7 @@ def valuation(c):
         worst = min(worst, v / peak - 1)
     out.append(item(
         "C39", "손실 관리", "기하평균 수익률과 큰 손실", "수익률은 기하평균으로 본다. 50% 손실은 100%를 벌어야 회복. 과거 최고가는 가치가 아니다",
-        "p.70-91", AUTO, f"{d['price'][0]['date']} ~ {c.price_day} 종가", "(끝/처음)^(1/년) − 1, 고점 대비 최대 낙폭", INFO,
+        "p.70-91", AUTO, f"{d['price'][0]['date']} ~ {c.price_day} 종가", "(끝/처음)^(1/년) − 1, 고점 대비 최대 낙폭", WARN if worst <= -0.5 else OK,
         f"연평균(기하) {pct(calc.geometric_return(closes[0], closes[-1], years_held))}, 최대 낙폭 {pct(worst)}, "
         f"고점 대비 현재 {pct(closes[-1] / max(closes) - 1)}"))
     out.append(item("C40", "속지 않기", "회계 추정(감가상각·재고·충당금) 변경", "회계처리는 기업가치를 바꾸지 않는다. 내용연수 변경 등으로 늘린 이익에 속지 않는다",
@@ -431,6 +472,103 @@ def valuation(c):
     return out
 
 
+# 항목마다 "어떻게 판단하는가". 책에 수치가 없는 문턱값은 (구현) 으로 표시
+RULES = {
+    "C01": "4년 연속 적자 → 위반(피한다). 한 해라도 적자(별도 포함) → 주의, 원인과 회복 여부를 본다. 없으면 충족",
+    "C02": "유상증자가 있으면 주의. 자금 목적이 운영·채무상환이면 나쁜 신호, 시설투자면 이익으로 이어지는지 본다. 없으면 충족",
+    "C03": "상호·대표·최대주주 변경이 잦으면(구현: 3건 이상) 주의. 정기 인사인지 경영권 변동인지 내용을 읽는다",
+    "C04": "유동비율 100% 미만이면 유동성 의심(주의), 이상이면 충족",
+    "C05": "영업이익이 흑자이고 전년보다 늘면 충족, 줄거나 적자면 주의. 영업이익(지속성)을 순이익보다 먼저 본다",
+    "C06": "시장 기준 매출액 미달이면 관리종목(위반) → 피한다",
+    "C07": "코스닥: 4년 연속 영업손실 관리, 5년 폐지. 3년 연속이면 주의. 유가증권은 해당 없음",
+    "C08": "코스닥: 손실률 50% 초과가 3년 중 2회면 위반, 1회면 주의. 유가증권은 해당 없음",
+    "C09": "잠식률 50% 이상 위반, 0 초과 주의, 잠식 없으면 충족",
+    "C10": "올해 누적 손실이 작년 말 자본의 1/3 을 넘으면 위반",
+    "C11": "시가총액이 현행 기준 아래면 위반",
+    "C12": "감사보고서 지연·미제출 공시가 있으면 주의 이상, 일단 팔고 결과를 본다",
+    "C13": "분기 매출 10억 미만, 액면가 이하, (코스닥) 3년 연속 영업손실 중 하나면 초보자는 피한다",
+    "C14": "별도와 연결의 흑자·적자가 다르면 주의. 내부거래로 만든 이익인지 확인",
+    "C15": "이익과 자본은 지배주주 몫으로 계산. 비중 80% 미만이면(구현) 전체 숫자를 그대로 믿지 않는다",
+    "C16": "매출이 늘었으면 새로 연결된 회사 때문인지 먼저 뺀다",
+    "C17": "영업 밖 손익이 크면 PER·ROE 가 부풀거나 줄었을 수 있다. 일회성이면 빼고 다시 본다",
+    "C18": "특수관계자 매출이 갑자기 늘면 의심",
+    "C19": "4분기가 1~3분기 평균의 1.3배(구현)를 넘으면 주의. 업황 상승 추세인지, 4분기만 튀는지 구분한다",
+    "C20": "매출채권이 매출보다 20%p(구현) 넘게 빨리 늘면 주의(밀어내기). 현금흐름과 함께 본다",
+    "C21": "원가율 5%p(구현) 이상 상승 또는 100% 이상이면 주의",
+    "C22": "충당금 설정률이 낮아지거나 오래 연체된 채권이 늘면 의심",
+    "C23": "중단사업손익은 앞으로 반복되지 않으므로 빼고 본다",
+    "C24": "영업현금흐름이 순이익보다 작으면 주의, 이유를 확인",
+    "C25": "발행 가능 주식 여력이 20% 미만(구현)이면 필요한 증자를 못 할 수 있다",
+    "C26": "감자가 있으면 주의. 잠식 해소·증자 준비용인지 본다",
+    "C27": "적정이 아니면 위반(재무제표를 믿을 수 없다)",
+    "C28": "계속기업 불확실성이면 위반(피한다), 다른 강조사항이면 주의",
+    "C29": "감사인이 짚은 항목이 이익을 좌우하는 추정이면 그 숫자를 보수적으로 본다",
+    "C30": "PER 은 원금 회수 연수. 낮다고 싼 것은 아니며 이익이 유지되는지(C35)와 함께 본다",
+    "C31": "PBR 이 ROE/k 이하면 충족. ROE < k 면 PBR 1 미만도 싸지 않다",
+    "C32": "PCR 이 PER 이하면 이익이 현금으로 뒷받침된다",
+    "C33": "이익이 없는 회사에만 쓴다",
+    "C34": "PEGR 1 이하면 성장 대비 비싸지 않다. 증가율이 기저효과면 쓰지 않는다",
+    "C35": "컨센서스와 과거 규칙이 2배 넘게 다르거나 과거 ROE 가 0 이하면(구현) 예측이 어렵다(주의). 예측할 수 없으면 모르는 기업이니 사지 않는다",
+    "C36": "ROE 가 k 를 넘어야 주주에게 진짜 흑자",
+    "C37": "ω=0.8 값 아래에서 매수, 0.9 에서 1/3 매도, 지속 가정 값에서 1/3 더 매도",
+    "C38": "매수가격 아래면 충족, 그 위면 주의. 가정에 따라 결론이 다르면 안전한 쪽(낮은 ROE)을 본다",
+    "C39": "고점 대비 50% 이상 빠진 적이 있으면(구현) 큰 손실이 가능한 종목. 비중을 정할 때 고려",
+    "C40": "회계 추정 변경으로 늘어난 이익은 가치에서 뺀다",
+    "C41": "상대가치법·DCF·목표주가로 판단하지 않는다",
+}
+
+# 책의 흐름: 앞 단계에서 걸리면 뒤 단계를 볼 필요가 없다
+STAGES = (
+    ("1. 퇴출 위험 걸러내기", ("C06", "C07", "C08", "C09", "C10", "C11", "C12", "C13", "C27", "C28"), "위반이 하나라도 있으면 피한다"),
+    ("2. 숫자를 믿을 수 있는가", ("C01", "C02", "C03", "C14", "C15", "C17", "C19", "C20", "C21", "C24", "C26"), "주의 항목의 이유가 설명되지 않으면 사지 않는다"),
+    ("3. 앞으로의 ROE 를 예측할 수 있는가", ("C35",), "예측할 수 없으면 모르는 기업이니 사지 않는다"),
+    ("4. 가치보다 싼가", ("C38",), "S-RIM 매수가격 아래에서만 산다"),
+)
+
+
+def stages(items):
+    by_id = {i["id"]: i for i in items}
+    out = []
+    for name, ids, rule in STAGES:
+        bad = [i for i in ids if by_id[i]["verdict"] == BAD]
+        warn = [i for i in ids if by_id[i]["verdict"] == WARN]
+        unknown = [i for i in ids if by_id[i]["verdict"] == UNKNOWN]
+        verdict = BAD if bad else WARN if warn else UNKNOWN if unknown else OK
+        out.append({"name": name, "rule": rule, "verdict": verdict, "ids": bad + warn + unknown})
+    return out
+
+
+def book_actions(items):
+    """책이 "어떤 때에 무엇을 하라"고 한 것과, 이 회사가 그 경우인지. [(경우, 할 일, 쪽, 해당 여부 문구)]"""
+    by_id = {i["id"]: i for i in items}
+    first, second = stages(items)[:2]
+    price = by_id["C38"]
+    levels = []
+    for name, (buy, fair, sell) in price["levels"].items():
+        if price["below_k"] and name == "컨센서스 환산":
+            continue
+        if buy < fair < sell:
+            levels.append(f"{name} ROE: 매수 {won(buy)} 아래 / 1/3 매도 {won(fair)} / 1/3 더 매도 {won(sell)}")
+        else:
+            levels.append(f"{name} ROE: 초과이익이 없어 매매 가격대가 서지 않음")
+    yes = lambda flag, text="해당": text if flag else "해당 없음"  # noqa: E731
+    return [
+        ("퇴출 요건에 걸리거나 감사의견이 적정이 아니다", "사지 않는다. 갖고 있으면 판다", "p.108, 하권 p.72-106", yes(first["verdict"] == BAD)),
+        ("감사보고서 제출이 늦거나, 기준을 겨우 넘긴 잠정실적이 나왔다", "일단 팔고 감사 결과를 본다", "p.110-114", yes(by_id["C12"]["verdict"] in (WARN, BAD))),
+        ("숫자에 의심 가는 정황이 있다", "의심이 풀리지 않으면 사지 않는다. 법적 증거를 기다리지 않는다", "p.180-227",
+         yes(second["verdict"] in (WARN, BAD), f"확인 필요: {', '.join(second['ids'])}")),
+        ("ROE 를 예측할 수 없다", "아직 모르는 기업이다. 투자하지 않는다", "p.256-260",
+         yes(by_id["C35"]["verdict"] in (WARN, UNKNOWN), "해당 가능: 가정끼리 크게 다르다")),
+        ("예상 ROE 가 요구수익률보다 낮다", "싸 보여도 투자 대상에서 뺀다", "p.184-185", yes(price["below_k"])),
+        ("앞의 경우가 아니다 (가격으로 행동)", "매수가격 아래에서 사고, 적정가격에서 1/3, 매도가격에서 1/3 더 팔고 나머지는 지켜본다",
+         "p.283-287", "; ".join(levels) or "가격 계산 불가"),
+        ("항상", "주가를 예측하지 말고 대응한다. 새 공시·컨센서스가 나오면 다시 계산하고, 빗나갔으면 원인을 찾는다", "p.283-295", "해당"),
+    ]
+
+
 def run(data):
     c = Company(data)
-    return warning_signs(c) + stability(c) + listing_rules(c) + intent(c) + capital_and_audit(c) + valuation(c)
+    items = warning_signs(c) + stability(c) + listing_rules(c) + intent(c) + capital_and_audit(c) + valuation(c)
+    for i in items:
+        i["rule"] = RULES[i["id"]]
+    return items
